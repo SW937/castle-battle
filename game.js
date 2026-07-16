@@ -528,6 +528,119 @@ let summonReady = true;
 let qKeyLatch = false;
 const SUMMON_COOLDOWN = 12000;
 
+// ===== 音效 =====
+const Sound = {
+  unlocked: false,
+  lastDamageAt: 0,
+  lastHealAt: 0,
+  DAMAGE_COOLDOWN: 500,
+  HEAL_COOLDOWN: 700,
+
+  files: {
+    bgm: '背景音乐.wav',
+    damage: '掉血音效.wav',
+    heal: '回血.wav',
+    levelUp: '过关.wav',
+    defeat: '失败阵亡.wav',
+  },
+
+  _cache: {},
+
+  _get(key) {
+    if (!this._cache[key]) {
+      const audio = new Audio(this.files[key]);
+      if (key === 'bgm') {
+        audio.loop = true;
+        audio.volume = 0.35;
+      } else {
+        audio.volume = 0.65;
+      }
+      this._cache[key] = audio;
+    }
+    return this._cache[key];
+  },
+
+  unlock() {
+    if (this.unlocked) return;
+    this.unlocked = true;
+    Object.keys(this.files).forEach((key) => {
+      if (key === 'bgm') return;
+      const audio = this._get(key);
+      audio.play().then(() => {
+        audio.pause();
+        audio.currentTime = 0;
+      }).catch(() => {});
+    });
+  },
+
+  _play(key) {
+    if (!this.unlocked) return;
+    const src = this._get(key);
+    const audio = src.cloneNode();
+    audio.volume = src.volume;
+    audio.play().catch(() => {});
+  },
+
+  playBGM() {
+    if (!this.unlocked) return;
+    const bgm = this._get('bgm');
+    bgm.currentTime = 0;
+    bgm.play().catch(() => {});
+  },
+
+  stopBGM() {
+    const bgm = this._cache.bgm;
+    if (bgm) {
+      bgm.pause();
+      bgm.currentTime = 0;
+    }
+  },
+
+  playDamage() {
+    const now = Date.now();
+    if (now - this.lastDamageAt < this.DAMAGE_COOLDOWN) return;
+    this.lastDamageAt = now;
+    this._play('damage');
+  },
+
+  playHeal() {
+    const now = Date.now();
+    if (now - this.lastHealAt < this.HEAL_COOLDOWN) return;
+    this.lastHealAt = now;
+    this._play('heal');
+  },
+
+  playLevelComplete() {
+    this._play('levelUp');
+  },
+
+  playDefeat() {
+    this.stopBGM();
+    this._play('defeat');
+  },
+};
+
+function isFriendly(entity) {
+  return entity === player || allies.includes(entity);
+}
+
+function changeHp(entity, delta, options = {}) {
+  if (!entity || delta === 0) return 0;
+  const { silent = false } = options;
+  const prev = entity.hp;
+  if (delta < 0) {
+    entity.hp = Math.max(0, entity.hp + delta);
+  } else {
+    entity.hp = Math.min(entity.maxHp, entity.hp + delta);
+  }
+  const actual = entity.hp - prev;
+  if (!silent && actual !== 0 && isFriendly(entity)) {
+    if (actual < 0) Sound.playDamage();
+    else Sound.playHeal();
+  }
+  return actual;
+}
+
 // ===== DOM =====
 const selectScreen = document.getElementById('select-screen');
 const gameScreen = document.getElementById('game-screen');
@@ -571,6 +684,7 @@ function initCharSelect() {
 
   startBtn.addEventListener('click', startGame);
   restartBtn.addEventListener('click', () => {
+    Sound.stopBGM();
     endScreen.classList.add('hidden');
     selectScreen.classList.remove('hidden');
     gameState = 'select';
@@ -659,9 +773,9 @@ function applyBuff(target, buffType) {
   } else if (buff.stat === 'maxHp' && buff.mult) {
     const oldMax = target.maxHp;
     target.maxHp = Math.round(target.baseStats.maxHp * buff.mult);
-    target.hp += target.maxHp - oldMax;
+    changeHp(target, target.maxHp - oldMax);
     if (buff.instantHeal) {
-      target.hp = Math.min(target.maxHp, target.hp + Math.round(target.maxHp * buff.instantHeal));
+      changeHp(target, Math.round(target.maxHp * buff.instantHeal));
     }
   }
 
@@ -747,7 +861,7 @@ function applyTerrainEffects(dt) {
     if (!info) return;
 
     if (tile === 3) {
-      entity.hp = Math.min(entity.maxHp, entity.hp + info.healRate * dt / 1000);
+      changeHp(entity, info.healRate * dt / 1000);
       if (entity === player && Math.random() < 0.05) {
         spawnParticles(entity.x, entity.y, '#1abc9c', 2);
       }
@@ -755,7 +869,7 @@ function applyTerrainEffects(dt) {
       if (entity === player) terrainSpeedMod = info.speedMod;
       entity.terrainSpeedMod = info.speedMod;
     } else if (tile === 5 && entity.invincible <= 0) {
-      entity.hp -= info.damageRate * dt / 1000;
+      changeHp(entity, -(info.damageRate * dt / 1000));
       if (entity === player) entity.invincible = 200;
       spawnParticles(entity.x, entity.y, '#e67e22', 2);
     } else if (tile === 6) {
@@ -766,7 +880,7 @@ function applyTerrainEffects(dt) {
       entity.terrainDamageMod = info.damageMod;
       if (Math.random() < 0.03) spawnParticles(entity.x, entity.y, '#e74c3c', 2);
     } else if (tile === 8) {
-      entity.hp = Math.min(entity.maxHp, entity.hp + info.healRate * dt / 1000);
+      changeHp(entity, info.healRate * dt / 1000);
       if (Math.random() < 0.04) spawnParticles(entity.x, entity.y, '#9b59b6', 2);
     }
   });
@@ -1106,7 +1220,7 @@ function tryAllyAttack(ally, target) {
       if (now - ally.lastHeal >= ally.healCooldown) {
         ally.lastHeal = now;
         ally.healPulse = 400;
-        healTarget.hp = Math.min(healTarget.maxHp, healTarget.hp + ally.healAmount);
+        changeHp(healTarget, ally.healAmount);
         spawnParticles(healTarget.x, healTarget.y - 10, '#2ecc71', 10);
         spawnParticles(ally.x, ally.y, '#a9dfbf', 6);
       }
@@ -1191,7 +1305,7 @@ function castAllyUltimate(ally, target) {
     const friendlies = [player, ...allies.filter((a) => a.hp > 0)];
     friendlies.forEach((f) => {
       if (dist(ally, f) < ult.radius) {
-        f.hp = Math.min(f.maxHp, f.hp + ult.healAmount);
+        changeHp(f, ult.healAmount);
         spawnParticles(f.x, f.y - 10, '#2ecc71', 8);
       }
     });
@@ -1288,7 +1402,7 @@ function updateAllies(dt) {
     if (ally.regenRate > 0 && ally.hp < ally.maxHp) {
       const allyInCombat = enemies.some((e) => dist(e, ally) < 200);
       const regen = allyInCombat ? ally.regenRate * 0.3 : ally.regenRate;
-      ally.hp = Math.min(ally.maxHp, ally.hp + regen * dt / 1000);
+      changeHp(ally, regen * dt / 1000);
     }
 
     ally.strafeTimer -= dt;
@@ -1411,7 +1525,7 @@ function reviveAllies() {
       revived++;
       spawnParticles(a.x, a.y, '#2ecc71', 15);
     } else {
-      a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * 0.3));
+      changeHp(a, Math.round(a.maxHp * 0.3));
     }
   });
   return revived;
@@ -1444,7 +1558,7 @@ function updatePoisonEffects(dt) {
       return;
     }
     if (t.invincible <= 0) {
-      t.hp -= t.poison.dps * dt / 1000;
+      changeHp(t, -(t.poison.dps * dt / 1000));
       if (Math.random() < 0.08) spawnParticles(t.x, t.y, '#8e44ad', 2);
     }
   });
@@ -1512,6 +1626,8 @@ function showFloatingText(text, color = '#f0c878') {
 // ===== 关卡推进 =====
 function advanceToNextLevel() {
   if (level >= LEVELS.length) {
+    Sound.playLevelComplete();
+    Sound.stopBGM();
     gameState = 'ended';
     gameScreen.classList.add('hidden');
     endScreen.classList.remove('hidden');
@@ -1521,13 +1637,14 @@ function advanceToNextLevel() {
     return;
   }
 
+  Sound.playLevelComplete();
   level++;
   waveInLevel = 1;
   awaitingLevelExit = false;
   exitPortal = null;
   player.x = CANVAS_W / 2;
   player.y = CANVAS_H / 2;
-  player.hp = Math.min(player.maxHp, player.hp + Math.round(player.maxHp * 0.3));
+  changeHp(player, Math.round(player.maxHp * 0.3));
   const revived = reviveAllies();
   pickups = [];
   const reviveMsg = revived > 0 ? ` ${revived} 名队友已复活！` : '';
@@ -1569,6 +1686,8 @@ function startGame() {
   qKeyLatch = false;
 
   spawnAllies();
+  Sound.unlock();
+  Sound.playBGM();
   document.getElementById('player-name').textContent = `${selectedChar.icon} ${selectedChar.name}`;
   updateHUD();
   spawnWave();
@@ -1695,7 +1814,7 @@ function update(dt) {
   const inCombat = enemies.some((e) => dist(e, player) < 200);
   const regen = inCombat ? player.regenRate * 0.3 : player.regenRate;
   if (player.hp > 0 && player.hp < player.maxHp) {
-    player.hp = Math.min(player.maxHp, player.hp + regen * dt / 1000);
+    changeHp(player, regen * dt / 1000);
   }
 
   applyTerrainEffects(dt);
@@ -1751,7 +1870,7 @@ function update(dt) {
         if (now - e.lastAttack > e.attackSpeed) {
           if (threat.invincible !== undefined && threat.invincible > 0) return;
           e.lastAttack = now;
-          threat.hp -= e.damage;
+          changeHp(threat, -e.damage);
           if (e.burn) applyBurn(threat, e.burn);
           if (e.poison) applyPoison(threat, e.poison);
           if (threat.invincible !== undefined) threat.invincible = 500;
@@ -1793,7 +1912,7 @@ function update(dt) {
       const targets = [player, ...allies.filter((a) => a.hp > 0)];
       targets.forEach((t) => {
         if (dist(p, t) < p.radius + t.radius && t.invincible <= 0) {
-          t.hp -= p.damage;
+          changeHp(t, -p.damage);
           t.invincible = 500;
           t.flash = 200;
           spawnParticles(t.x, t.y, '#e74c3c', 4);
@@ -1844,6 +1963,7 @@ function update(dt) {
 
   // 游戏结束
   if (player.hp <= 0) {
+    Sound.playDefeat();
     gameState = 'ended';
     gameScreen.classList.add('hidden');
     endScreen.classList.remove('hidden');
