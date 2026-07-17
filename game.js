@@ -655,7 +655,7 @@ function applyMeleeSwing(attacker, aimAngle, range, damage, options = {}) {
 
   enemies.forEach((e) => {
     if (dist({ x: hitX, y: hitY }, e) < range) {
-      e.hp -= damage;
+      changeHp(e, -damage);
       e.flash = 200;
       spawnParticles(e.x, e.y, '#ff6b6b', 4);
     }
@@ -676,7 +676,7 @@ function applyAreaDamage(centerX, centerY, radius, damage, source, options = {})
   const center = { x: centerX, y: centerY };
   enemies.forEach((e) => {
     if (dist(center, e) < radius) {
-      e.hp -= damage;
+      changeHp(e, -damage);
       e.flash = 300;
       if (options.burn) applyBurn(e, options.burn);
       if (options.onHitEnemy) options.onHitEnemy(e);
@@ -703,9 +703,9 @@ function changeHp(entity, delta, options = {}) {
     entity.hp = Math.min(entity.maxHp, entity.hp + delta);
   }
   const actual = entity.hp - prev;
-  if (!silent && actual !== 0 && isFriendly(entity)) {
+  if (!silent && actual !== 0) {
     if (actual < 0) Sound.playDamage();
-    else Sound.playHeal();
+    else if (isFriendly(entity)) Sound.playHeal();
   }
   return actual;
 }
@@ -1338,7 +1338,7 @@ function moveEntity(entity, targetX, targetY, speed) {
   else if (canMove(entity.x, ey, entity.radius)) { entity.y = ey; }
 }
 
-function moveAlly(ally, targetX, targetY, speed, dt) {
+function moveAlly(ally, targetX, targetY, speed, dt, direct = false) {
   if (ally.detourX != null) {
     const dDetour = Math.hypot(ally.detourX - ally.x, ally.detourY - ally.y);
     if (dDetour > 18) {
@@ -1354,7 +1354,7 @@ function moveAlly(ally, targetX, targetY, speed, dt) {
   const prevY = ally.y;
   let tx = targetX;
   let ty = targetY;
-  if (ally.detourX == null && Math.random() < 0.004) {
+  if (!direct && ally.detourX == null && Math.random() < 0.004) {
     tx += (Math.random() - 0.5) * 90;
     ty += (Math.random() - 0.5) * 90;
   }
@@ -1362,6 +1362,8 @@ function moveAlly(ally, targetX, targetY, speed, dt) {
   moveEntity(ally, tx, ty, speed);
   const moved = Math.hypot(ally.x - prevX, ally.y - prevY);
   const stillFar = Math.hypot(targetX - ally.x, targetY - ally.y) > 24;
+  const slideThreshold = direct ? 180 : 320;
+  const detourThreshold = direct ? 380 : 650;
 
   if (moved < speed * 0.12 && stillFar) {
     ally.stuckTimer = (ally.stuckTimer || 0) + dt;
@@ -1369,75 +1371,66 @@ function moveAlly(ally, targetX, targetY, speed, dt) {
     ally.stuckTimer = Math.max(0, (ally.stuckTimer || 0) - dt * 1.5);
   }
 
-  if ((ally.stuckTimer || 0) > 320) {
+  if ((ally.stuckTimer || 0) > slideThreshold) {
     const intended = Math.atan2(ty - prevY, tx - prevX);
     const slide = intended + (ally.formationIndex % 2 === 0 ? Math.PI / 2 : -Math.PI / 2);
-    const slideSpeed = speed * (0.85 + Math.random() * 0.35);
+    const slideSpeed = speed * (direct ? 1.05 : 0.85 + Math.random() * 0.35);
     const sx = ally.x + Math.cos(slide) * slideSpeed;
     const sy = ally.y + Math.sin(slide) * slideSpeed;
     if (canMove(sx, sy, ally.radius)) {
       ally.x = sx;
       ally.y = sy;
     } else {
-      const escape = Math.random() * Math.PI * 2;
+      const escape = direct
+        ? intended + (ally.formationIndex % 2 === 0 ? -Math.PI / 2 : Math.PI / 2)
+        : Math.random() * Math.PI * 2;
       const ex = ally.x + Math.cos(escape) * slideSpeed;
       const ey = ally.y + Math.sin(escape) * slideSpeed;
       if (canMove(ex, ey, ally.radius)) { ally.x = ex; ally.y = ey; }
     }
   }
 
-  if ((ally.stuckTimer || 0) > 650) {
-    const away = Math.atan2(ally.y - targetY, ally.x - targetX);
+  if ((ally.stuckTimer || 0) > detourThreshold) {
     const margin = ally.radius + 20;
-    ally.detourX = Math.max(margin, Math.min(CANVAS_W - margin, ally.x + Math.cos(away) * (70 + Math.random() * 50)));
-    ally.detourY = Math.max(margin, Math.min(CANVAS_H - margin, ally.y + Math.sin(away) * (70 + Math.random() * 50)));
+    let detourAngle;
+    if (direct && exitPortal) {
+      const toPortal = Math.atan2(exitPortal.y - ally.y, exitPortal.x - ally.x);
+      detourAngle = toPortal + (ally.formationIndex % 2 === 0 ? Math.PI / 2 : -Math.PI / 2);
+    } else {
+      detourAngle = Math.atan2(ally.y - targetY, ally.x - targetX);
+    }
+    ally.detourX = Math.max(margin, Math.min(CANVAS_W - margin, ally.x + Math.cos(detourAngle) * (70 + Math.random() * 50)));
+    ally.detourY = Math.max(margin, Math.min(CANVAS_H - margin, ally.y + Math.sin(detourAngle) * (70 + Math.random() * 50)));
     ally.stuckTimer = 0;
   }
 }
 
+function getPortalDestination(ally) {
+  if (dist(ally, exitPortal) < exitPortal.radius + 36) {
+    return { x: exitPortal.x, y: exitPortal.y };
+  }
+  const living = allies.filter((a) => a.hp > 0);
+  const idx = living.indexOf(ally);
+  const count = living.length;
+  const angleStart = -Math.PI * 0.82;
+  const angleEnd = -Math.PI * 0.18;
+  const angle = count <= 1
+    ? -Math.PI / 2
+    : angleStart + (idx / Math.max(count - 1, 1)) * (angleEnd - angleStart);
+  const ring = exitPortal.radius * 0.55;
+  return {
+    x: exitPortal.x + Math.cos(angle) * ring,
+    y: exitPortal.y + Math.sin(angle) * ring,
+  };
+}
+
 function updateAllyPortalBehavior(ally, dt) {
-  if (ally.portalReactTimer == null || ally.portalReactTimer > 0) {
-    if (ally.portalReactTimer == null) {
-      ally.portalReactTimer = 500 + Math.random() * 2800 + ally.formationIndex * 450;
-    }
-    ally.portalReactTimer -= dt;
-    ally.patrolTimer -= dt;
-    if (ally.patrolTimer <= 0 || Math.hypot(ally.patrolX - ally.x, ally.patrolY - ally.y) < 14) {
-      ally.patrolTimer = 700 + Math.random() * 1400;
-      const margin = ally.radius + 24;
-      ally.patrolX = Math.max(margin, Math.min(CANVAS_W - margin, ally.x + (Math.random() - 0.5) * 180));
-      ally.patrolY = Math.max(margin, Math.min(CANVAS_H - margin, ally.y + (Math.random() - 0.5) * 180));
-    }
-    moveAlly(ally, ally.patrolX, ally.patrolY, ally.speed * (ally.terrainSpeedMod || 1) * 0.55, dt);
-    if (Math.random() < 0.01) ally.facing += (Math.random() - 0.5) * 1.4;
-    const pickup = findNearestPickup(ally, 220);
-    if (pickup && Math.random() < 0.02) {
-      moveAlly(ally, pickup.x, pickup.y, ally.speed * (ally.terrainSpeedMod || 1) * 0.65, dt);
-    }
-    return true;
-  }
+  if (isEntityInPortal(ally)) return true;
 
-  if (ally.portalDawdle > 0) {
-    ally.portalDawdle -= dt;
-    if (Math.random() < 0.025) {
-      ally.facing = Math.atan2(exitPortal.y - ally.y, exitPortal.x - ally.x) + (Math.random() - 0.5) * 0.9;
-    }
-    return true;
-  }
-  if (Math.random() < 0.005) ally.portalDawdle = 350 + Math.random() * 1000;
-
-  const approachAngle = Math.atan2(exitPortal.y - ally.y, exitPortal.x - ally.x);
-  const wander = (Math.random() - 0.5) * 36;
-  const destX = exitPortal.x + Math.cos(approachAngle + Math.PI / 2) * wander;
-  const destY = exitPortal.y + Math.sin(approachAngle + Math.PI / 2) * wander;
-  moveAlly(
-    ally,
-    destX,
-    destY,
-    ally.speed * (ally.terrainSpeedMod || 1) * (0.82 + Math.random() * 0.22),
-    dt
-  );
-  ally.facing = approachAngle;
+  const dest = getPortalDestination(ally);
+  const speed = ally.speed * (ally.terrainSpeedMod || 1) * 1.3;
+  moveAlly(ally, dest.x, dest.y, speed, dt, true);
+  ally.facing = Math.atan2(dest.y - ally.y, dest.x - ally.x);
   return true;
 }
 
@@ -1615,7 +1608,7 @@ function castAllyUltimate(ally, target) {
   } else if (ally.name === '影刃客' && target) {
     ally.facing = Math.atan2(target.y - ally.y, target.x - ally.x);
     for (let i = 0; i < ult.hits; i++) {
-      target.hp -= ult.damage * dmgMod;
+      changeHp(target, -(ult.damage * dmgMod));
       target.flash = 200;
       spawnParticles(
         target.x + (Math.random() - 0.5) * 20,
@@ -1902,7 +1895,7 @@ function spawnExitPortal() {
   };
   allies.forEach((a) => {
     if (a.hp <= 0) return;
-    a.portalReactTimer = 500 + Math.random() * 3000 + a.formationIndex * 500;
+    a.portalReactTimer = 0;
     a.portalDawdle = 0;
     a.detourX = null;
     a.detourY = null;
@@ -1971,7 +1964,7 @@ function updateBurnEffects(dt) {
       e.burn = null;
       return;
     }
-    e.hp -= e.burn.dps * dt / 1000;
+    changeHp(e, -(e.burn.dps * dt / 1000));
     if (Math.random() < 0.1) spawnParticles(e.x, e.y - e.radius * 0.5, '#e67e22', 2);
   });
 }
@@ -2315,7 +2308,7 @@ function update(dt) {
     if (p.owner === 'player' || p.owner === 'ally') {
       enemies.forEach((e) => {
         if (dist(p, e) < p.radius + e.radius) {
-          e.hp -= p.damage;
+          changeHp(e, -p.damage);
           e.flash = 200;
           if (p.burn) applyBurn(e, p.burn);
           spawnParticles(p.x, p.y, p.color, 3);
