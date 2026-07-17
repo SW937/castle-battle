@@ -1213,7 +1213,6 @@ const ALLY_TEMPLATES = [
     healAmount: 25,
     healCooldown: 500,
     healRange: 200,
-    healThreshold: 0.85,
     ultimate: { name: '神圣祈愿', cooldown: 5000, healAmount: 60, radius: 120 },
   },
   {
@@ -1483,8 +1482,9 @@ function pickAllyPatrolPoint(ally) {
 function findHealTarget(ally) {
   const friendlies = [player, ...allies.filter((a) => a.hp > 0 && a !== ally)];
   let target = null;
-  let lowestRatio = ally.healThreshold || 0.95;
+  let lowestRatio = 1;
   friendlies.forEach((f) => {
+    if (f.hp >= f.maxHp) return;
     const ratio = f.hp / f.maxHp;
     if (ratio < lowestRatio) {
       lowestRatio = ratio;
@@ -1520,14 +1520,10 @@ function shouldAllyCollectPickup(ally, pickup, enemyTarget, hpRatio) {
 }
 
 function tryAllyAttack(ally, target) {
-  if (!target) return;
-  const d = dist(ally, target);
-  const now = Date.now();
-  if (now - ally.lastAttack < ally.attackSpeed) return;
-
   if (ally.role === 'healer') {
     const healTarget = findHealTarget(ally);
     if (healTarget && dist(ally, healTarget) <= ally.healRange) {
+      const now = Date.now();
       if (now - ally.lastHeal >= ally.healCooldown) {
         ally.lastHeal = now;
         ally.healPulse = 400;
@@ -1535,16 +1531,16 @@ function tryAllyAttack(ally, target) {
         spawnParticles(healTarget.x, healTarget.y - 10, '#2ecc71', 10);
         spawnParticles(ally.x, ally.y, '#a9dfbf', 6);
       }
-      return;
-    }
-    if (d <= ally.attackRange && d > 0) {
-      ally.lastAttack = now;
-      const aimAngle = Math.atan2(target.y - ally.y, target.x - ally.x);
-      ally.facing = aimAngle;
-      applyMeleeSwing(ally, aimAngle, ally.attackRange, ally.damage * (ally.terrainDamageMod || 1), { color: ally.color });
     }
     return;
-  } else if (ally.role === 'melee') {
+  }
+
+  if (!target) return;
+  const d = dist(ally, target);
+  const now = Date.now();
+  if (now - ally.lastAttack < ally.attackSpeed) return;
+
+  if (ally.role === 'melee') {
     if (d > ally.attackRange) return;
     if (ally.state === 'retreat') return;
     const slop = ally.aimSloppiness || 0.15;
@@ -1648,15 +1644,17 @@ function castAllyUltimate(ally, target) {
 
 function tryAllyUltimate(ally, target) {
   const ult = ally.ultimate;
-  if (!ult || !target) return;
+  if (!ult) return;
+  if (ally.role !== 'healer' && !target) return;
   const now = Date.now();
   if (now - ally.lastUltimate < ult.cooldown) return;
-  const nearbyEnemies = enemies.filter((e) => dist(ally, e) < ult.radius * 0.85).length;
-  if (nearbyEnemies < 2 && !(target && dist(ally, target) < ult.radius * 0.6)) return;
   if (ally.role === 'healer') {
     const friendlies = [player, ...allies.filter((a) => a.hp > 0)];
     const injured = friendlies.some((f) => f.hp / f.maxHp < 0.7);
-    if (!injured && nearbyEnemies < 3) return;
+    if (!injured) return;
+  } else {
+    const nearbyEnemies = enemies.filter((e) => dist(ally, e) < ult.radius * 0.85).length;
+    if (nearbyEnemies < 2 && !(target && dist(ally, target) < ult.radius * 0.6)) return;
   }
   castAllyUltimate(ally, target);
 }
@@ -1735,8 +1733,16 @@ function updateAllies(dt) {
     const pickupTarget = findNearestPickup(ally);
     const hpRatio = ally.hp / ally.maxHp;
 
-    if (ally.role === 'healer' && healTarget && healTarget.hp / healTarget.maxHp < (ally.healThreshold || 0.88)) {
+    if (ally.role === 'healer' && healTarget) {
       ally.state = dist(ally, healTarget) > ally.healRange ? 'heal_support' : 'heal_cast';
+    } else if (ally.role === 'healer') {
+      if (hpRatio < 0.35) {
+        ally.state = 'retreat';
+      } else if (target && dist(ally, target) < 110) {
+        ally.state = 'kite';
+      } else {
+        ally.state = 'heal_follow';
+      }
     } else if (hpRatio < 0.35) {
       ally.state = 'retreat';
     } else if (shouldAllyCollectPickup(ally, pickupTarget, target, hpRatio)) {
@@ -1765,7 +1771,7 @@ function updateAllies(dt) {
         ally.facing = Math.atan2(healTarget.y - ally.y, healTarget.x - ally.x);
         break;
       case 'heal_cast':
-        if (target && dist(ally, target) < ally.attackRange + 20) {
+        if (target && dist(ally, target) < 100) {
           const awayAngle = Math.atan2(ally.y - target.y, ally.x - target.x);
           moveAlly(
             ally,
@@ -1777,6 +1783,23 @@ function updateAllies(dt) {
         }
         ally.facing = Math.atan2(healTarget.y - ally.y, healTarget.x - ally.x);
         break;
+      case 'heal_follow': {
+        const followTarget = player;
+        const toPlayer = Math.atan2(followTarget.y - ally.y, followTarget.x - ally.x);
+        const playerDist = dist(ally, followTarget);
+        const idealDist = ally.healRange * 0.55;
+        if (playerDist > idealDist + 25) {
+          moveAlly(
+            ally,
+            followTarget.x - Math.cos(toPlayer) * idealDist * 0.2,
+            followTarget.y - Math.sin(toPlayer) * idealDist * 0.2,
+            ally.speed * (ally.terrainSpeedMod || 1) * 0.85,
+            dt
+          );
+        }
+        ally.facing = toPlayer;
+        break;
+      }
       case 'collect_pickup': {
         const pickup = ally.pickupTarget;
         if (!pickup || pickup.life <= 0) break;
