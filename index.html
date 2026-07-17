@@ -13,11 +13,21 @@
       <p class="subtitle">选择你的英雄，守护城堡！</p>
     </header>
 
+    <!-- 模式选择 -->
+    <section id="mode-screen">
+      <h2>选择游戏模式</h2>
+      <div class="mode-grid" id="mode-grid"></div>
+    </section>
+
     <!-- 角色选择 -->
-    <section id="select-screen">
-      <h2>选择角色</h2>
+    <section id="select-screen" class="hidden">
+      <h2 id="select-title">选择角色</h2>
+      <p id="mode-badge" class="mode-badge"></p>
       <div class="char-grid" id="char-grid"></div>
-      <button id="start-btn" class="btn-primary" disabled>开始战斗</button>
+      <div class="select-actions">
+        <button id="back-mode-btn" class="btn-secondary">返回模式</button>
+        <button id="start-btn" class="btn-primary" disabled>开始战斗</button>
+      </div>
     </section>
 
     <!-- 游戏画面 -->
@@ -43,7 +53,7 @@
           <div class="bar-wrap">
             <div class="bar skill-bar" id="skill-bar"></div>
           </div>
-          <span>召唤</span>
+          <span id="summon-label">召唤</span>
           <div class="bar-wrap">
             <div class="bar summon-bar" id="summon-bar"></div>
           </div>

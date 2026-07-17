@@ -66,6 +66,24 @@ const CHARACTERS = [
   },
 ];
 
+// ===== 游戏模式 =====
+const GAME_MODES = [
+  {
+    id: 'endless',
+    name: '单人无尽模式',
+    icon: '♾️',
+    desc: '独自作战，每过一关增加一名敌人，没有 Boss，看你能坚持到第几关！',
+    tags: ['单人', '无尽', '无 Boss'],
+  },
+  {
+    id: 'campaign',
+    name: '5人关卡模式',
+    icon: '👥',
+    desc: '与四名 AI 队友并肩作战，逐关突破，击败每关 Boss！',
+    tags: ['5 人组队', '20 关卡', 'Boss 战'],
+  },
+];
+
 // ===== 地图常量 =====
 const MAP_W = 30;
 const MAP_H = 20;
@@ -499,8 +517,10 @@ const TERRAIN_INFO = {
 
 // ===== 游戏状态 =====
 let canvas, ctx;
+let selectedMode = null;
+let gameMode = 'campaign';
 let selectedChar = null;
-let gameState = 'select';
+let gameState = 'modeSelect';
 let player = null;
 let enemies = [];
 let allies = [];
@@ -624,6 +644,55 @@ function isFriendly(entity) {
   return entity === player || allies.includes(entity);
 }
 
+function getLivingFriendlies() {
+  return [player, ...allies.filter((a) => a.hp > 0)];
+}
+
+function applyMeleeSwing(attacker, aimAngle, range, damage, options = {}) {
+  const hitX = attacker.x + Math.cos(aimAngle) * range * 0.7;
+  const hitY = attacker.y + Math.sin(aimAngle) * range * 0.7;
+  spawnParticles(hitX, hitY, options.color || attacker.color, 5);
+
+  enemies.forEach((e) => {
+    if (dist({ x: hitX, y: hitY }, e) < range) {
+      e.hp -= damage;
+      e.flash = 200;
+      spawnParticles(e.x, e.y, '#ff6b6b', 4);
+    }
+  });
+
+  getLivingFriendlies().forEach((f) => {
+    if (f === attacker || f.invincible > 0) return;
+    if (dist({ x: hitX, y: hitY }, f) < range) {
+      changeHp(f, -damage);
+      f.invincible = 500;
+      f.flash = 200;
+      spawnParticles(f.x, f.y, '#e74c3c', 4);
+    }
+  });
+}
+
+function applyAreaDamage(centerX, centerY, radius, damage, source, options = {}) {
+  const center = { x: centerX, y: centerY };
+  enemies.forEach((e) => {
+    if (dist(center, e) < radius) {
+      e.hp -= damage;
+      e.flash = 300;
+      if (options.burn) applyBurn(e, options.burn);
+      if (options.onHitEnemy) options.onHitEnemy(e);
+    }
+  });
+  getLivingFriendlies().forEach((f) => {
+    if (f === source || f.invincible > 0) return;
+    if (dist(center, f) < radius) {
+      changeHp(f, -damage);
+      f.invincible = 500;
+      f.flash = 200;
+      spawnParticles(f.x, f.y, '#e74c3c', 6);
+    }
+  });
+}
+
 function changeHp(entity, delta, options = {}) {
   if (!entity || delta === 0) return 0;
   const { silent = false } = options;
@@ -642,19 +711,73 @@ function changeHp(entity, delta, options = {}) {
 }
 
 // ===== DOM =====
+const modeScreen = document.getElementById('mode-screen');
 const selectScreen = document.getElementById('select-screen');
 const gameScreen = document.getElementById('game-screen');
 const endScreen = document.getElementById('end-screen');
+const modeGrid = document.getElementById('mode-grid');
 const charGrid = document.getElementById('char-grid');
 const startBtn = document.getElementById('start-btn');
+const backModeBtn = document.getElementById('back-mode-btn');
 const restartBtn = document.getElementById('restart-btn');
 
+function isEndlessMode() {
+  return gameMode === 'endless';
+}
+
+function isCampaignMode() {
+  return gameMode === 'campaign';
+}
+
+function getLevelIndex() {
+  if (isEndlessMode()) return (level - 1) % LEVELS.length;
+  return level - 1;
+}
+
 function getCurrentMap() {
-  return LEVELS[level - 1].map;
+  return LEVELS[getLevelIndex()].map;
 }
 
 function getCurrentLevelInfo() {
-  return LEVELS[level - 1];
+  return LEVELS[getLevelIndex()];
+}
+
+// ===== 初始化模式选择 =====
+function initModeSelect() {
+  GAME_MODES.forEach((mode) => {
+    const card = document.createElement('div');
+    card.className = 'mode-card';
+    card.innerHTML = `
+      <div class="mode-icon">${mode.icon}</div>
+      <div class="mode-name">${mode.name}</div>
+      <div class="mode-desc">${mode.desc}</div>
+      <div class="mode-tags">${mode.tags.map((t) => `<span class="tag">${t}</span>`).join('')}</div>
+    `;
+    card.addEventListener('click', () => enterCharSelect(mode));
+    modeGrid.appendChild(card);
+  });
+}
+
+function enterCharSelect(mode) {
+  selectedMode = mode;
+  gameMode = mode.id;
+  modeScreen.classList.add('hidden');
+  selectScreen.classList.remove('hidden');
+  gameState = 'select';
+  document.getElementById('mode-badge').textContent = `${mode.icon} ${mode.name}`;
+  selectedChar = null;
+  startBtn.disabled = true;
+  document.querySelectorAll('.char-card').forEach((c) => c.classList.remove('selected'));
+}
+
+function returnToModeSelect() {
+  selectScreen.classList.add('hidden');
+  modeScreen.classList.remove('hidden');
+  gameState = 'modeSelect';
+  selectedMode = null;
+  selectedChar = null;
+  startBtn.disabled = true;
+  document.querySelectorAll('.char-card').forEach((c) => c.classList.remove('selected'));
 }
 
 // ===== 初始化角色选择 =====
@@ -683,11 +806,14 @@ function initCharSelect() {
   });
 
   startBtn.addEventListener('click', startGame);
+  backModeBtn.addEventListener('click', returnToModeSelect);
   restartBtn.addEventListener('click', () => {
     Sound.stopBGM();
     endScreen.classList.add('hidden');
-    selectScreen.classList.remove('hidden');
-    gameState = 'select';
+    modeScreen.classList.remove('hidden');
+    gameState = 'modeSelect';
+    selectedMode = null;
+    gameMode = 'campaign';
     selectedChar = null;
     startBtn.disabled = true;
     document.querySelectorAll('.char-card').forEach((c) => c.classList.remove('selected'));
@@ -748,14 +874,14 @@ function createPlayer(char) {
     invincible: 0,
     ultimatePulse: 0,
     buffs: [],
-    regenRate: 1,
+    regenRate: 0,
     terrainDamageMod: 1,
     terrainSpeedMod: 1,
     baseStats: {
       damage: char.damage,
       speed: char.speed,
       maxHp: char.hp,
-      regenRate: 1,
+      regenRate: 0,
     },
   };
 }
@@ -868,10 +994,9 @@ function applyTerrainEffects(dt) {
     } else if (tile === 4) {
       if (entity === player) terrainSpeedMod = info.speedMod;
       entity.terrainSpeedMod = info.speedMod;
-    } else if (tile === 5 && entity.invincible <= 0) {
+    } else if (tile === 5) {
       changeHp(entity, -(info.damageRate * dt / 1000));
-      if (entity === player) entity.invincible = 200;
-      spawnParticles(entity.x, entity.y, '#e67e22', 2);
+      if (Math.random() < 0.05) spawnParticles(entity.x, entity.y, '#e67e22', 2);
     } else if (tile === 6) {
       entity.terrainSpeedMod = info.speedMod;
       if (entity === player) terrainSpeedMod = info.speedMod;
@@ -971,7 +1096,22 @@ function spawnBoss() {
   bossSpawnedThisWave = true;
 }
 
+function spawnEndlessWave() {
+  enemies = [];
+  bossSpawnedThisWave = false;
+  const count = level;
+  for (let i = 0; i < count; i++) spawnEnemy(pickEnemyType());
+  waveSpawned = true;
+  awaitingNextWave = false;
+  updateHUD();
+}
+
 function spawnWave() {
+  if (isEndlessMode()) {
+    spawnEndlessWave();
+    return;
+  }
+
   enemies = [];
   bossSpawnedThisWave = false;
 
@@ -993,96 +1133,103 @@ function spawnWave() {
 }
 
 // ===== AI队友 =====
+function getCharacterById(id) {
+  return CHARACTERS.find((c) => c.id === id);
+}
+
+function buildAllyFromCharacter(template) {
+  const char = template.characterId ? getCharacterById(template.characterId) : null;
+  const fromChar = char ? {
+    hp: char.hp,
+    speed: char.speed,
+    damage: char.damage,
+    attackRange: char.attackRange,
+    attackSpeed: char.attackSpeed,
+  } : {};
+
+  const fromCharUlt = char && !template.ultimate ? {
+    ultimate: {
+      name: char.skillName,
+      cooldown: char.skillCooldown,
+      damage: char.skillDamage,
+      radius: char.skillRadius,
+      ...(char.skillArrows ? { arrows: char.skillArrows } : {}),
+      ...(char.id === 'warrior' ? { knockback: 30 } : {}),
+    },
+  } : {};
+
+  return {
+    ...fromChar,
+    ...fromCharUlt,
+    ...template,
+    regenRate: 0,
+  };
+}
+
 const ALLY_TEMPLATES = [
   {
     name: '神射手',
     icon: '🎯',
     role: 'ranged',
+    characterId: 'archer',
     human: true,
-    hp: 165,
-    speed: 3.4,
-    damage: 34,
-    attackRange: 210,
-    attackSpeed: 460,
     radius: 13,
     color: '#27ae60',
     outfitColor: '#1e8449',
     hairColor: '#5d4037',
-    regenRate: 2,
-    ultimate: { name: '箭雨风暴', cooldown: 14000, damage: 55, arrows: 10, radius: 180 },
   },
   {
     name: '烈焰射手',
     icon: '🔥',
     role: 'ranged',
+    characterId: 'mage',
     human: true,
-    hp: 155,
-    speed: 3.1,
-    damage: 40,
-    attackRange: 190,
-    attackSpeed: 580,
     radius: 13,
     color: '#e67e22',
     outfitColor: '#ba4a00',
     hairColor: '#c0392b',
-    burn: { dps: 15, duration: 4000 },
-    regenRate: 2,
-    ultimate: { name: '烈焰风暴', cooldown: 13000, damage: 70, radius: 110, burn: { dps: 20, duration: 5000 } },
   },
   {
     name: '圣骑士',
     icon: '⚔️',
     role: 'melee',
+    characterId: 'warrior',
     human: true,
-    hp: 250,
-    speed: 3.0,
-    damage: 42,
-    attackRange: 55,
-    attackSpeed: 560,
     radius: 14,
     color: '#3498db',
     outfitColor: '#2471a3',
     hairColor: '#f4d03f',
-    regenRate: 3,
-    ultimate: { name: '圣光审判', cooldown: 15000, damage: 85, radius: 100, knockback: 40 },
   },
   {
     name: '牧师·艾琳',
     icon: '✨',
     role: 'healer',
+    characterId: 'mage',
     human: true,
-    hp: 190,
-    speed: 3.2,
-    damage: 16,
-    attackRange: 52,
-    attackSpeed: 780,
     radius: 13,
     color: '#2ecc71',
     outfitColor: '#ecf0f1',
     hairColor: '#8e6f4e',
-    healAmount: 32,
-    healCooldown: 1000,
-    healRange: 60,
-    healThreshold: 0.92,
-    regenRate: 4,
-    ultimate: { name: '神圣祈愿', cooldown: 16000, healAmount: 80, radius: 200 },
+    healAmount: 25,
+    healCooldown: 500,
+    healRange: 200,
+    healThreshold: 0.85,
+    ultimate: { name: '神圣祈愿', cooldown: 5000, healAmount: 60, radius: 120 },
   },
   {
     name: '影刃客',
     icon: '🗡️',
     role: 'melee',
+    characterId: 'archer',
     human: true,
-    hp: 145,
-    speed: 4.0,
-    damage: 48,
-    attackRange: 48,
-    attackSpeed: 420,
     radius: 12,
     color: '#7f8c8d',
     outfitColor: '#2c3e50',
     hairColor: '#1a1a2e',
-    regenRate: 2,
-    ultimate: { name: '影袭连斩', cooldown: 12000, damage: 35, hits: 5, radius: 120 },
+    damage: 25,
+    attackRange: 60,
+    attackSpeed: 500,
+    ultimate: { name: '影袭', cooldown: 5000, damage: 20, hits: 3, radius: 100 },
   },
 ];
 
@@ -1096,43 +1243,66 @@ function getAllyOffsets(count) {
 }
 
 function createAlly(template, offsetX, offsetY, index) {
+  const built = buildAllyFromCharacter(template);
+  const spawn = getAllyPatrolAnchor({ formationIndex: index });
   return {
-    ...template,
-    x: CANVAS_W / 2 + offsetX,
-    y: CANVAS_H / 2 + offsetY,
-    maxHp: template.hp,
+    ...built,
+    x: spawn.x,
+    y: spawn.y,
+    maxHp: built.hp,
     lastAttack: 0,
     lastHeal: 0,
     flash: 0,
     invincible: 0,
-    followDist: 70,
-    state: 'follow',
+    state: 'patrol',
     formationIndex: index,
+    patrolTimer: Math.random() * 1500,
+    patrolX: spawn.x,
+    patrolY: spawn.y,
     facing: 0,
     strafeDir: index % 2 === 0 ? 1 : -1,
     strafeTimer: 0,
     repositionTimer: 0,
-    idleTimer: 0,
     healPulse: 0,
     ultimatePulse: 0,
     lastUltimate: 0,
-    preferredRange: template.role === 'healer'
-      ? template.healRange * 0.85
-      : template.attackRange * 0.75,
+    preferredRange: built.role === 'healer'
+      ? built.healRange * 0.85
+      : built.attackRange * 0.75,
     buffs: [],
-    regenRate: template.regenRate || 0,
+    regenRate: 0,
     baseStats: {
-      damage: template.damage,
-      speed: template.speed,
-      maxHp: template.hp,
-      regenRate: template.regenRate || 0,
+      damage: built.damage,
+      speed: built.speed,
+      maxHp: built.hp,
+      regenRate: 0,
     },
+    aimSloppiness: 0.1 + Math.random() * 0.14,
+    portalReactTimer: 0,
+    portalDawdle: 0,
+    stuckTimer: 0,
+    detourX: null,
+    detourY: null,
   };
 }
 
+const EXCLUDED_ALLY_BY_PLAYER = {
+  warrior: '圣骑士',
+  mage: '烈焰射手',
+  archer: '神射手',
+};
+
+function getAvailableAllyTemplates() {
+  const excluded = selectedChar ? EXCLUDED_ALLY_BY_PLAYER[selectedChar.id] : null;
+  return excluded
+    ? ALLY_TEMPLATES.filter((t) => t.name !== excluded)
+    : ALLY_TEMPLATES;
+}
+
 function spawnAllies() {
-  const offsets = getAllyOffsets(ALLY_TEMPLATES.length);
-  allies = ALLY_TEMPLATES.map((t, i) => createAlly(t, offsets[i][0], offsets[i][1], i));
+  const templates = getAvailableAllyTemplates();
+  const offsets = getAllyOffsets(templates.length);
+  allies = templates.map((t, i) => createAlly(t, offsets[i][0], offsets[i][1], i));
 }
 
 function findNearestEnemy(from) {
@@ -1169,6 +1339,109 @@ function moveEntity(entity, targetX, targetY, speed) {
   else if (canMove(entity.x, ey, entity.radius)) { entity.y = ey; }
 }
 
+function moveAlly(ally, targetX, targetY, speed, dt) {
+  if (ally.detourX != null) {
+    const dDetour = Math.hypot(ally.detourX - ally.x, ally.detourY - ally.y);
+    if (dDetour > 18) {
+      targetX = ally.detourX;
+      targetY = ally.detourY;
+    } else {
+      ally.detourX = null;
+      ally.detourY = null;
+    }
+  }
+
+  const prevX = ally.x;
+  const prevY = ally.y;
+  let tx = targetX;
+  let ty = targetY;
+  if (ally.detourX == null && Math.random() < 0.004) {
+    tx += (Math.random() - 0.5) * 90;
+    ty += (Math.random() - 0.5) * 90;
+  }
+
+  moveEntity(ally, tx, ty, speed);
+  const moved = Math.hypot(ally.x - prevX, ally.y - prevY);
+  const stillFar = Math.hypot(targetX - ally.x, targetY - ally.y) > 24;
+
+  if (moved < speed * 0.12 && stillFar) {
+    ally.stuckTimer = (ally.stuckTimer || 0) + dt;
+  } else {
+    ally.stuckTimer = Math.max(0, (ally.stuckTimer || 0) - dt * 1.5);
+  }
+
+  if ((ally.stuckTimer || 0) > 320) {
+    const intended = Math.atan2(ty - prevY, tx - prevX);
+    const slide = intended + (ally.formationIndex % 2 === 0 ? Math.PI / 2 : -Math.PI / 2);
+    const slideSpeed = speed * (0.85 + Math.random() * 0.35);
+    const sx = ally.x + Math.cos(slide) * slideSpeed;
+    const sy = ally.y + Math.sin(slide) * slideSpeed;
+    if (canMove(sx, sy, ally.radius)) {
+      ally.x = sx;
+      ally.y = sy;
+    } else {
+      const escape = Math.random() * Math.PI * 2;
+      const ex = ally.x + Math.cos(escape) * slideSpeed;
+      const ey = ally.y + Math.sin(escape) * slideSpeed;
+      if (canMove(ex, ey, ally.radius)) { ally.x = ex; ally.y = ey; }
+    }
+  }
+
+  if ((ally.stuckTimer || 0) > 650) {
+    const away = Math.atan2(ally.y - targetY, ally.x - targetX);
+    const margin = ally.radius + 20;
+    ally.detourX = Math.max(margin, Math.min(CANVAS_W - margin, ally.x + Math.cos(away) * (70 + Math.random() * 50)));
+    ally.detourY = Math.max(margin, Math.min(CANVAS_H - margin, ally.y + Math.sin(away) * (70 + Math.random() * 50)));
+    ally.stuckTimer = 0;
+  }
+}
+
+function updateAllyPortalBehavior(ally, dt) {
+  if (ally.portalReactTimer == null || ally.portalReactTimer > 0) {
+    if (ally.portalReactTimer == null) {
+      ally.portalReactTimer = 500 + Math.random() * 2800 + ally.formationIndex * 450;
+    }
+    ally.portalReactTimer -= dt;
+    ally.patrolTimer -= dt;
+    if (ally.patrolTimer <= 0 || Math.hypot(ally.patrolX - ally.x, ally.patrolY - ally.y) < 14) {
+      ally.patrolTimer = 700 + Math.random() * 1400;
+      const margin = ally.radius + 24;
+      ally.patrolX = Math.max(margin, Math.min(CANVAS_W - margin, ally.x + (Math.random() - 0.5) * 180));
+      ally.patrolY = Math.max(margin, Math.min(CANVAS_H - margin, ally.y + (Math.random() - 0.5) * 180));
+    }
+    moveAlly(ally, ally.patrolX, ally.patrolY, ally.speed * (ally.terrainSpeedMod || 1) * 0.55, dt);
+    if (Math.random() < 0.01) ally.facing += (Math.random() - 0.5) * 1.4;
+    const pickup = findNearestPickup(ally, 220);
+    if (pickup && Math.random() < 0.02) {
+      moveAlly(ally, pickup.x, pickup.y, ally.speed * (ally.terrainSpeedMod || 1) * 0.65, dt);
+    }
+    return true;
+  }
+
+  if (ally.portalDawdle > 0) {
+    ally.portalDawdle -= dt;
+    if (Math.random() < 0.025) {
+      ally.facing = Math.atan2(exitPortal.y - ally.y, exitPortal.x - ally.x) + (Math.random() - 0.5) * 0.9;
+    }
+    return true;
+  }
+  if (Math.random() < 0.005) ally.portalDawdle = 350 + Math.random() * 1000;
+
+  const approachAngle = Math.atan2(exitPortal.y - ally.y, exitPortal.x - ally.x);
+  const wander = (Math.random() - 0.5) * 36;
+  const destX = exitPortal.x + Math.cos(approachAngle + Math.PI / 2) * wander;
+  const destY = exitPortal.y + Math.sin(approachAngle + Math.PI / 2) * wander;
+  moveAlly(
+    ally,
+    destX,
+    destY,
+    ally.speed * (ally.terrainSpeedMod || 1) * (0.82 + Math.random() * 0.22),
+    dt
+  );
+  ally.facing = approachAngle;
+  return true;
+}
+
 function findNearestHealTile(from) {
   const map = getCurrentMap();
   let best = null;
@@ -1185,12 +1458,25 @@ function findNearestHealTile(from) {
   return best;
 }
 
-function getFormationPos(ally) {
-  const angle = (Math.PI * 2 / allies.length) * ally.formationIndex - Math.PI / 2;
-  const dist = 55 + ally.formationIndex * 8;
+function getAllyPatrolAnchor(ally) {
+  const anchors = [
+    [0.22, 0.32], [0.78, 0.32], [0.5, 0.48], [0.28, 0.68], [0.72, 0.68],
+  ];
+  const [rx, ry] = anchors[ally.formationIndex % anchors.length];
   return {
-    x: player.x + Math.cos(angle) * dist,
-    y: player.y + Math.sin(angle) * dist,
+    x: CANVAS_W * rx + Math.sin(ally.formationIndex * 2.1) * 36,
+    y: CANVAS_H * ry + Math.cos(ally.formationIndex * 1.7) * 36,
+  };
+}
+
+function pickAllyPatrolPoint(ally) {
+  const anchor = getAllyPatrolAnchor(ally);
+  const wanderAngle = Math.random() * Math.PI * 2;
+  const wanderDist = 60 + Math.random() * 100;
+  const margin = PLAYER_RADIUS + 24;
+  return {
+    x: Math.max(margin, Math.min(CANVAS_W - margin, anchor.x + Math.cos(wanderAngle) * wanderDist)),
+    y: Math.max(margin, Math.min(CANVAS_H - margin, anchor.y + Math.sin(wanderAngle) * wanderDist)),
   };
 }
 
@@ -1206,6 +1492,31 @@ function findHealTarget(ally) {
     }
   });
   return target;
+}
+
+function findNearestPickup(from, maxDist = 320) {
+  let nearest = null;
+  let minDist = Infinity;
+  pickups.forEach((p) => {
+    const d = dist(from, p);
+    if (d < maxDist && d < minDist) {
+      minDist = d;
+      nearest = p;
+    }
+  });
+  return nearest;
+}
+
+function shouldAllyCollectPickup(ally, pickup, enemyTarget, hpRatio) {
+  if (!pickup || hpRatio < 0.35) return false;
+  const pickupDist = dist(ally, pickup);
+  if (pickupDist <= ally.radius + pickup.radius) return false;
+  if (enemyTarget) {
+    const enemyDist = dist(ally, enemyTarget);
+    if (enemyDist < ally.attackRange * 0.75 && enemyDist < pickupDist) return false;
+    if (pickupDist > 200 && enemyDist < 160) return false;
+  }
+  return true;
 }
 
 function tryAllyAttack(ally, target) {
@@ -1228,39 +1539,41 @@ function tryAllyAttack(ally, target) {
     }
     if (d <= ally.attackRange && d > 0) {
       ally.lastAttack = now;
-      ally.facing = Math.atan2(target.y - ally.y, target.x - ally.x);
-      target.hp -= ally.damage * (ally.terrainDamageMod || 1);
-      target.flash = 200;
-      spawnParticles(target.x, target.y, ally.color, 3);
+      const aimAngle = Math.atan2(target.y - ally.y, target.x - ally.x);
+      ally.facing = aimAngle;
+      applyMeleeSwing(ally, aimAngle, ally.attackRange, ally.damage * (ally.terrainDamageMod || 1), { color: ally.color });
     }
     return;
   } else if (ally.role === 'melee') {
     if (d > ally.attackRange) return;
-    if (ally.state === 'retreat' || ally.state === 'follow') return;
+    if (ally.state === 'retreat') return;
+    const slop = ally.aimSloppiness || 0.15;
     ally.lastAttack = now;
-    ally.facing = Math.atan2(target.y - ally.y, target.x - ally.x);
-    target.hp -= ally.damage * (ally.terrainDamageMod || 1);
-    target.flash = 200;
-    spawnParticles(
-      ally.x + Math.cos(ally.facing) * 20,
-      ally.y + Math.sin(ally.facing) * 20,
-      ally.color,
-      5
-    );
+    const aimAngle = Math.atan2(target.y - ally.y, target.x - ally.x);
+    ally.facing = aimAngle + (Math.random() - 0.5) * slop * 0.4;
+    const damage = ally.damage * (ally.terrainDamageMod || 1);
+    applyMeleeSwing(ally, ally.facing, ally.attackRange, damage, { color: ally.color });
     return;
   } else {
     const tooClose = d < ally.attackRange * 0.45;
     const tooFar = d > ally.attackRange;
     if (tooClose || tooFar) return;
-    if (ally.state === 'retreat' || ally.state === 'follow') return;
+    if (ally.state === 'retreat') return;
     if (ally.state === 'reposition' && Math.random() < 0.6) return;
   }
 
-  const angle = Math.atan2(target.y - ally.y, target.x - ally.x);
+  const slop = ally.aimSloppiness || 0.15;
+  let angle = Math.atan2(target.y - ally.y, target.x - ally.x);
+  if (Math.random() < slop * 0.55) {
+    angle += (Math.random() - 0.5) * 1.6;
+  } else {
+    angle += (Math.random() - 0.5) * slop * 0.9;
+  }
   ally.facing = angle;
   ally.lastAttack = now;
   createProjectile(ally.x, ally.y, angle, ally.damage * (ally.terrainDamageMod || 1), 8, ally.color, 'ally', {
     burn: ally.burn || null,
+    source: ally,
   });
 }
 
@@ -1274,30 +1587,22 @@ function castAllyUltimate(ally, target) {
   if (ally.name === '神射手') {
     for (let i = 0; i < ult.arrows; i++) {
       const angle = (Math.PI * 2 / ult.arrows) * i;
-      createProjectile(ally.x, ally.y, angle, ult.damage * dmgMod, 10, '#f1c40f', 'ally');
+      createProjectile(ally.x, ally.y, angle, ult.damage * dmgMod, 10, '#f1c40f', 'ally', { source: ally });
     }
     spawnParticles(ally.x, ally.y, '#f1c40f', 18);
     particles.push({ x: ally.x, y: ally.y, vx: 0, vy: 0, life: 400, maxLife: 400, color: '#f1c40f', radius: ult.radius, isRing: true });
   } else if (ally.name === '烈焰射手') {
-    enemies.forEach((e) => {
-      if (dist(ally, e) < ult.radius) {
-        e.hp -= ult.damage * dmgMod;
-        e.flash = 300;
-        if (ult.burn) applyBurn(e, ult.burn);
-      }
-    });
+    applyAreaDamage(ally.x, ally.y, ult.radius, ult.damage * dmgMod, ally, { burn: ult.burn || null });
     spawnParticles(ally.x, ally.y, '#e67e22', 25);
     particles.push({ x: ally.x, y: ally.y, vx: 0, vy: 0, life: 450, maxLife: 450, color: '#e67e22', radius: ult.radius, isRing: true });
   } else if (ally.name === '圣骑士') {
-    enemies.forEach((e) => {
-      if (dist(ally, e) < ult.radius) {
-        e.hp -= ult.damage * dmgMod;
-        e.flash = 300;
+    applyAreaDamage(ally.x, ally.y, ult.radius, ult.damage * dmgMod, ally, {
+      onHitEnemy: (e) => {
         const pushAngle = Math.atan2(e.y - ally.y, e.x - ally.x);
         const nx = e.x + Math.cos(pushAngle) * ult.knockback;
         const ny = e.y + Math.sin(pushAngle) * ult.knockback;
         if (canMove(nx, ny, e.radius)) { e.x = nx; e.y = ny; }
-      }
+      },
     });
     spawnParticles(ally.x, ally.y, '#3498db', 20);
     particles.push({ x: ally.x, y: ally.y, vx: 0, vy: 0, life: 350, maxLife: 350, color: '#5dade2', radius: ult.radius, isRing: true });
@@ -1323,6 +1628,15 @@ function castAllyUltimate(ally, target) {
         4
       );
     }
+    getLivingFriendlies().forEach((f) => {
+      if (f === ally || f.invincible > 0) return;
+      if (dist(f, target) < 42) {
+        changeHp(f, -ult.damage * dmgMod);
+        f.invincible = 500;
+        f.flash = 200;
+        spawnParticles(f.x, f.y, '#e74c3c', 5);
+      }
+    });
     ally.x = target.x + Math.cos(ally.facing) * -30;
     ally.y = target.y + Math.sin(ally.facing) * -30;
     spawnParticles(ally.x, ally.y, '#2c3e50', 15);
@@ -1399,6 +1713,11 @@ function updateAllies(dt) {
     if (ally.flash > 0) ally.flash -= dt;
     if (ally.invincible > 0) ally.invincible -= dt;
 
+    if (awaitingLevelExit && exitPortal) {
+      updateAllyPortalBehavior(ally, dt);
+      return;
+    }
+
     if (ally.regenRate > 0 && ally.hp < ally.maxHp) {
       const allyInCombat = enemies.some((e) => dist(e, ally) < 200);
       const regen = allyInCombat ? ally.regenRate * 0.3 : ally.regenRate;
@@ -1407,23 +1726,23 @@ function updateAllies(dt) {
 
     ally.strafeTimer -= dt;
     ally.repositionTimer -= dt;
-    ally.idleTimer -= dt;
+    ally.patrolTimer -= dt;
     if (ally.healPulse > 0) ally.healPulse -= dt;
     if (ally.ultimatePulse > 0) ally.ultimatePulse -= dt;
 
     const target = findNearestEnemy(ally);
     const healTarget = ally.role === 'healer' ? findHealTarget(ally) : null;
-    const dToPlayer = dist(ally, player);
+    const pickupTarget = findNearestPickup(ally);
     const hpRatio = ally.hp / ally.maxHp;
-    const formation = getFormationPos(ally);
 
     if (ally.role === 'healer' && healTarget && healTarget.hp / healTarget.maxHp < (ally.healThreshold || 0.88)) {
       ally.state = dist(ally, healTarget) > ally.healRange ? 'heal_support' : 'heal_cast';
     } else if (hpRatio < 0.35) {
       ally.state = 'retreat';
-    } else if (!target || dist(ally, target) > 300) {
-      ally.state = dToPlayer > 90 ? 'follow' : 'idle';
-    } else {
+    } else if (shouldAllyCollectPickup(ally, pickupTarget, target, hpRatio)) {
+      ally.state = 'collect_pickup';
+      ally.pickupTarget = pickupTarget;
+    } else if (target) {
       const d = dist(ally, target);
       if (ally.role === 'melee') {
         if (d > ally.attackRange * 0.95) ally.state = 'engage';
@@ -1436,46 +1755,53 @@ function updateAllies(dt) {
       } else {
         ally.state = 'reposition';
       }
+    } else {
+      ally.state = 'patrol';
     }
 
     switch (ally.state) {
       case 'heal_support':
-        moveEntity(ally, healTarget.x, healTarget.y, ally.speed * (ally.terrainSpeedMod || 1) * 1.05);
+        moveAlly(ally, healTarget.x, healTarget.y, ally.speed * (ally.terrainSpeedMod || 1) * 1.05, dt);
         ally.facing = Math.atan2(healTarget.y - ally.y, healTarget.x - ally.x);
         break;
       case 'heal_cast':
         if (target && dist(ally, target) < ally.attackRange + 20) {
           const awayAngle = Math.atan2(ally.y - target.y, ally.x - target.x);
-          moveEntity(
+          moveAlly(
             ally,
             ally.x + Math.cos(awayAngle) * 40,
             ally.y + Math.sin(awayAngle) * 40,
-            ally.speed * (ally.terrainSpeedMod || 1) * 0.8
+            ally.speed * (ally.terrainSpeedMod || 1) * 0.8,
+            dt
           );
         }
         ally.facing = Math.atan2(healTarget.y - ally.y, healTarget.x - ally.x);
         break;
-      case 'follow':
-        moveEntity(ally, formation.x, formation.y, ally.speed * (ally.terrainSpeedMod || 1));
-        if (Math.abs(formation.x - ally.x) > 2 || Math.abs(formation.y - ally.y) > 2) {
-          ally.facing = Math.atan2(formation.y - ally.y, formation.x - ally.x);
-        }
+      case 'collect_pickup': {
+        const pickup = ally.pickupTarget;
+        if (!pickup || pickup.life <= 0) break;
+        moveAlly(ally, pickup.x, pickup.y, ally.speed * (ally.terrainSpeedMod || 1) * 1.08, dt);
+        ally.facing = Math.atan2(pickup.y - ally.y, pickup.x - ally.x);
         break;
-      case 'idle':
-        if (ally.idleTimer <= 0) {
-          ally.idleTimer = 800 + Math.random() * 1200;
-          const wanderAngle = (Math.PI * 2 / allies.length) * ally.formationIndex + Math.random() * 0.8;
-          ally.wanderX = ally.x + Math.cos(wanderAngle) * 30;
-          ally.wanderY = ally.y + Math.sin(wanderAngle) * 30;
+      }
+      case 'patrol':
+        if (ally.patrolTimer <= 0 || Math.hypot(ally.patrolX - ally.x, ally.patrolY - ally.y) < 14) {
+          ally.patrolTimer = 1200 + Math.random() * 1800;
+          const next = pickAllyPatrolPoint(ally);
+          ally.patrolX = next.x;
+          ally.patrolY = next.y;
         }
-        moveEntity(ally, ally.wanderX || formation.x, ally.wanderY || formation.y, ally.speed * (ally.terrainSpeedMod || 1) * 0.5);
+        moveAlly(ally, ally.patrolX, ally.patrolY, ally.speed * (ally.terrainSpeedMod || 1) * 0.65, dt);
+        if (Math.abs(ally.patrolX - ally.x) > 2 || Math.abs(ally.patrolY - ally.y) > 2) {
+          ally.facing = Math.atan2(ally.patrolY - ally.y, ally.patrolX - ally.x);
+        }
         break;
       case 'engage': {
         const flankAngle = Math.atan2(target.y - ally.y, target.x - ally.x)
           + (ally.formationIndex % 2 === 0 ? 0.5 : -0.5);
         const destX = target.x - Math.cos(flankAngle) * (ally.preferredRange || ally.attackRange * 0.7);
         const destY = target.y - Math.sin(flankAngle) * (ally.preferredRange || ally.attackRange * 0.7);
-        moveEntity(ally, destX, destY, ally.speed * (ally.terrainSpeedMod || 1) * 0.85);
+        moveAlly(ally, destX, destY, ally.speed * (ally.terrainSpeedMod || 1) * 0.85, dt);
         ally.facing = Math.atan2(target.y - ally.y, target.x - ally.x);
         break;
       }
@@ -1483,13 +1809,26 @@ function updateAllies(dt) {
         const awayAngle = Math.atan2(ally.y - target.y, ally.x - target.x);
         const destX = ally.x + Math.cos(awayAngle) * 60;
         const destY = ally.y + Math.sin(awayAngle) * 60;
-        moveEntity(ally, destX, destY, ally.speed * (ally.terrainSpeedMod || 1));
+        moveAlly(ally, destX, destY, ally.speed * (ally.terrainSpeedMod || 1), dt);
         break;
       }
       case 'retreat': {
         const healTile = findNearestHealTile(ally);
-        const dest = healTile && hpRatio < 0.5 ? healTile : { x: player.x, y: player.y };
-        moveEntity(ally, dest.x, dest.y, ally.speed * (ally.terrainSpeedMod || 1) * 1.1);
+        if (healTile && hpRatio < 0.55) {
+          moveAlly(ally, healTile.x, healTile.y, ally.speed * (ally.terrainSpeedMod || 1) * 1.1, dt);
+        } else if (target) {
+          const awayAngle = Math.atan2(ally.y - target.y, ally.x - target.x);
+          moveAlly(
+            ally,
+            ally.x + Math.cos(awayAngle) * 80,
+            ally.y + Math.sin(awayAngle) * 80,
+            ally.speed * (ally.terrainSpeedMod || 1) * 1.1,
+            dt
+          );
+        } else {
+          const next = pickAllyPatrolPoint(ally);
+          moveAlly(ally, next.x, next.y, ally.speed * (ally.terrainSpeedMod || 1) * 0.9, dt);
+        }
         break;
       }
       case 'reposition': {
@@ -1501,7 +1840,7 @@ function updateAllies(dt) {
         const strafeAngle = toTarget + Math.PI / 2 * ally.strafeDir;
         const destX = ally.x + Math.cos(strafeAngle) * 50;
         const destY = ally.y + Math.sin(strafeAngle) * 50;
-        moveEntity(ally, destX, destY, ally.speed * (ally.terrainSpeedMod || 1) * 0.7);
+        moveAlly(ally, destX, destY, ally.speed * (ally.terrainSpeedMod || 1) * 0.7, dt);
         break;
       }
     }
@@ -1521,7 +1860,7 @@ function reviveAllies() {
       a.x = CANVAS_W / 2 + offsets[i][0];
       a.y = CANVAS_H / 2 + offsets[i][1];
       a.invincible = 2500;
-      a.state = 'follow';
+      a.state = 'patrol';
       revived++;
       spawnParticles(a.x, a.y, '#2ecc71', 15);
     } else {
@@ -1538,6 +1877,36 @@ function spawnExitPortal() {
     radius: 30,
     pulse: 0,
   };
+  allies.forEach((a) => {
+    if (a.hp <= 0) return;
+    a.portalReactTimer = 500 + Math.random() * 3000 + a.formationIndex * 500;
+    a.portalDawdle = 0;
+    a.detourX = null;
+    a.detourY = null;
+    a.stuckTimer = 0;
+  });
+}
+
+function isEntityInPortal(entity) {
+  if (!exitPortal) return false;
+  return dist(entity, exitPortal) < exitPortal.radius + (entity.radius || 16);
+}
+
+function getPortalPartyCount() {
+  let inCount = isEntityInPortal(player) ? 1 : 0;
+  let total = 1;
+  allies.forEach((a) => {
+    if (a.hp > 0) {
+      total++;
+      if (isEntityInPortal(a)) inCount++;
+    }
+  });
+  return { inCount, total };
+}
+
+function allPartyInPortal() {
+  if (!isEntityInPortal(player)) return false;
+  return allies.every((a) => a.hp <= 0 || isEntityInPortal(a));
 }
 
 // ===== 投射物 =====
@@ -1593,6 +1962,7 @@ function createProjectile(x, y, angle, damage, speed, color, owner, opts = {}) {
     radius: 5,
     color,
     owner,
+    source: opts.source || null,
     life: 2000,
     burn: opts.burn || null,
   });
@@ -1624,7 +1994,26 @@ function showFloatingText(text, color = '#f0c878') {
 }
 
 // ===== 关卡推进 =====
+function advanceEndlessLevel() {
+  Sound.playLevelComplete();
+  level++;
+  waveInLevel = 1;
+  player.x = CANVAS_W / 2;
+  player.y = CANVAS_H / 2;
+  changeHp(player, Math.round(player.maxHp * 0.2));
+  pickups = [];
+  showFloatingText(`第 ${level} 关 · ${level} 名敌人！`, '#2ecc71');
+  setTimeout(() => {
+    if (gameState === 'playing') spawnWave();
+  }, 2000);
+}
+
 function advanceToNextLevel() {
+  if (isEndlessMode()) {
+    advanceEndlessLevel();
+    return;
+  }
+
   if (level >= LEVELS.length) {
     Sound.playLevelComplete();
     Sound.stopBGM();
@@ -1685,7 +2074,13 @@ function startGame() {
   summonReady = true;
   qKeyLatch = false;
 
-  spawnAllies();
+  if (isCampaignMode()) {
+    spawnAllies();
+  } else {
+    allies = [];
+  }
+
+  updateModeUI();
   Sound.unlock();
   Sound.playBGM();
   document.getElementById('player-name').textContent = `${selectedChar.icon} ${selectedChar.name}`;
@@ -1720,19 +2115,15 @@ function attack() {
   player.facing = angle;
 
   if (player.attackRange > 100) {
-    createProjectile(player.x, player.y, angle, player.damage * (player.terrainDamageMod || 1), 8, player.color, 'player');
+    createProjectile(player.x, player.y, angle, player.damage * (player.terrainDamageMod || 1), 8, player.color, 'player', { source: player });
   } else {
-    const hitX = player.x + Math.cos(angle) * player.attackRange * 0.7;
-    const hitY = player.y + Math.sin(angle) * player.attackRange * 0.7;
-    spawnParticles(hitX, hitY, player.color, 5);
-    const dmg = player.damage * (player.terrainDamageMod || 1);
-    enemies.forEach((e) => {
-      if (dist({ x: hitX, y: hitY }, e) < player.attackRange) {
-        e.hp -= dmg;
-        e.flash = 200;
-        spawnParticles(e.x, e.y, '#ff6b6b', 4);
-      }
-    });
+    applyMeleeSwing(
+      player,
+      angle,
+      player.attackRange,
+      player.damage * (player.terrainDamageMod || 1),
+      { color: player.color }
+    );
   }
 }
 
@@ -1745,31 +2136,31 @@ function useSkill() {
   if (player.char.id === 'archer') {
     for (let i = 0; i < player.skillArrows; i++) {
       const angle = (Math.PI * 2 / player.skillArrows) * i;
-      createProjectile(player.x, player.y, angle, player.skillDamage * (player.terrainDamageMod || 1), 10, '#f1c40f', 'player');
+      createProjectile(player.x, player.y, angle, player.skillDamage * (player.terrainDamageMod || 1), 10, '#f1c40f', 'player', { source: player });
     }
   } else if (player.char.id === 'mage') {
     const angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
     const tx = player.x + Math.cos(angle) * 150;
     const ty = player.y + Math.sin(angle) * 150;
-    enemies.forEach((e) => {
-      if (dist({ x: tx, y: ty }, e) < player.skillRadius) {
-        e.hp -= player.skillDamage * (player.terrainDamageMod || 1);
-        e.flash = 300;
-      }
-    });
+    applyAreaDamage(tx, ty, player.skillRadius, player.skillDamage * (player.terrainDamageMod || 1), player);
     spawnParticles(tx, ty, '#e74c3c', 20);
     particles.push({ x: tx, y: ty, vx: 0, vy: 0, life: 400, maxLife: 400, color: '#e74c3c', radius: player.skillRadius, isRing: true });
   } else {
-    enemies.forEach((e) => {
-      if (dist(player, e) < player.skillRadius) {
-        e.hp -= player.skillDamage * (player.terrainDamageMod || 1);
-        e.flash = 300;
-        const pushAngle = Math.atan2(e.y - player.y, e.x - player.x);
-        const nx = e.x + Math.cos(pushAngle) * 30;
-        const ny = e.y + Math.sin(pushAngle) * 30;
-        if (canMove(nx, ny, e.radius)) { e.x = nx; e.y = ny; }
+    applyAreaDamage(
+      player.x,
+      player.y,
+      player.skillRadius,
+      player.skillDamage * (player.terrainDamageMod || 1),
+      player,
+      {
+        onHitEnemy: (e) => {
+          const pushAngle = Math.atan2(e.y - player.y, e.x - player.x);
+          const nx = e.x + Math.cos(pushAngle) * 30;
+          const ny = e.y + Math.sin(pushAngle) * 30;
+          if (canMove(nx, ny, e.radius)) { e.x = nx; e.y = ny; }
+        },
       }
-    });
+    );
     spawnParticles(player.x, player.y, player.color, 15);
     particles.push({ x: player.x, y: player.y, vx: 0, vy: 0, life: 300, maxLife: 300, color: player.color, radius: player.skillRadius, isRing: true });
   }
@@ -1810,10 +2201,10 @@ function update(dt) {
   if (player.invincible > 0) player.invincible -= dt;
   if (player.ultimatePulse > 0) player.ultimatePulse -= dt;
 
-  // 被动回血（脱战时更快）
-  const inCombat = enemies.some((e) => dist(e, player) < 200);
-  const regen = inCombat ? player.regenRate * 0.3 : player.regenRate;
-  if (player.hp > 0 && player.hp < player.maxHp) {
+  // 仅拾取「生命恢复」buff 时被动回血，平时需到治愈泉
+  if (player.regenRate > 0 && player.hp > 0 && player.hp < player.maxHp) {
+    const inCombat = enemies.some((e) => dist(e, player) < 200);
+    const regen = inCombat ? player.regenRate * 0.3 : player.regenRate;
     changeHp(player, regen * dt / 1000);
   }
 
@@ -1823,7 +2214,7 @@ function update(dt) {
 
   if (awaitingLevelExit && exitPortal) {
     exitPortal.pulse += dt * 0.004;
-    if (dist(player, exitPortal) < exitPortal.radius + player.radius) {
+    if (allPartyInPortal()) {
       awaitingLevelExit = false;
       exitPortal = null;
       advanceToNextLevel();
@@ -1908,6 +2299,16 @@ function update(dt) {
           p.life = 0;
         }
       });
+      getLivingFriendlies().forEach((t) => {
+        if (t === p.source || t.invincible > 0) return;
+        if (dist(p, t) < p.radius + t.radius) {
+          changeHp(t, -p.damage);
+          t.invincible = 500;
+          t.flash = 200;
+          spawnParticles(t.x, t.y, '#e74c3c', 4);
+          p.life = 0;
+        }
+      });
     } else if (p.owner === 'enemy') {
       const targets = [player, ...allies.filter((a) => a.hp > 0)];
       targets.forEach((t) => {
@@ -1938,7 +2339,12 @@ function update(dt) {
     awaitingNextWave = true;
     waveSpawned = false;
 
-    if (waveInLevel === WAVES_PER_LEVEL) {
+    if (isEndlessMode()) {
+      showFloatingText(`第 ${level} 关完成！`, '#f0c878');
+      setTimeout(() => {
+        if (gameState === 'playing') advanceEndlessLevel();
+      }, 2000);
+    } else if (waveInLevel === WAVES_PER_LEVEL) {
       const boss = getCurrentLevelInfo().boss;
       if (boss.isFinalBoss) {
         showFloatingText('🎉 魔王已被击败！', '#f1c40f');
@@ -1946,7 +2352,7 @@ function update(dt) {
       } else {
         const deadAllies = allies.filter((a) => a.hp <= 0).length;
         const reviveHint = deadAllies > 0 ? ' 队友下关复活' : '';
-        showFloatingText(`第 ${level} 关完成！前往底部传送门${reviveHint}`, '#f0c878');
+        showFloatingText(`第 ${level} 关完成！全员进入底部传送门${reviveHint}`, '#f0c878');
         spawnExitPortal();
         awaitingLevelExit = true;
       }
@@ -1968,8 +2374,9 @@ function update(dt) {
     gameScreen.classList.add('hidden');
     endScreen.classList.remove('hidden');
     document.getElementById('end-title').textContent = '💀 城堡沦陷';
+    const modeLabel = isEndlessMode() ? '单人无尽模式' : '5人关卡模式';
     document.getElementById('end-stats').innerHTML =
-      `击杀: <strong>${kills}</strong> &nbsp;|&nbsp; 到达关卡: <strong>${level}</strong> - 波次 <strong>${waveInLevel}</strong><br>角色: ${selectedChar.icon} ${selectedChar.name}`;
+      `模式: <strong>${modeLabel}</strong><br>击杀: <strong>${kills}</strong> &nbsp;|&nbsp; 到达关卡: <strong>${level}</strong>${isCampaignMode() ? ` - 波次 <strong>${waveInLevel}</strong>` : ''}<br>角色: ${selectedChar.icon} ${selectedChar.name}`;
   }
 
   updateHUD();
@@ -2097,6 +2504,11 @@ function drawExitPortal() {
   ctx.font = '12px sans-serif';
   ctx.fillStyle = '#aed6f1';
   ctx.fillText('下一关', exitPortal.x, exitPortal.y + r + 14);
+  if (awaitingLevelExit) {
+    const { inCount, total } = getPortalPartyCount();
+    ctx.fillStyle = inCount === total ? '#2ecc71' : '#f9e79f';
+    ctx.fillText(`${inCount}/${total} 已进入`, exitPortal.x, exitPortal.y + r + 28);
+  }
   ctx.restore();
 }
 
@@ -2423,15 +2835,52 @@ function draw() {
   ctx.setLineDash([]);
 }
 
+function updateModeUI() {
+  const allyEl = document.getElementById('ally-status');
+  const summonLabel = document.getElementById('summon-label');
+  const summonBar = document.getElementById('summon-bar');
+  const summonBarWrap = summonBar ? summonBar.closest('.bar-wrap') : null;
+  const waveEl = document.getElementById('wave');
+  const hintEl = document.querySelector('.controls-hint');
+
+  if (isEndlessMode()) {
+    if (allyEl) allyEl.style.display = 'none';
+    if (summonLabel) summonLabel.style.display = 'none';
+    if (summonBarWrap) summonBarWrap.style.display = 'none';
+    if (waveEl) waveEl.style.display = 'none';
+    if (hintEl) {
+      hintEl.innerHTML = '<kbd>WASD</kbd> 移动 &nbsp;|&nbsp; <kbd>鼠标</kbd> 瞄准 &nbsp;|&nbsp; <kbd>左键</kbd> 攻击 &nbsp;|&nbsp; <kbd>右键</kbd> 技能<br><span class="terrain-hint">💧治愈泉回血 &nbsp; 🌿灵风草地加速 &nbsp; ⚡力量圣地增伤 &nbsp; 🛡️护盾祭坛回血 &nbsp; 🟤泥沼减速 &nbsp; 🔥熔岩伤害</span>';
+    }
+  } else {
+    if (allyEl) allyEl.style.display = '';
+    if (summonLabel) summonLabel.style.display = '';
+    if (summonBarWrap) summonBarWrap.style.display = '';
+    if (waveEl) waveEl.style.display = '';
+    if (hintEl) {
+      hintEl.innerHTML = '<kbd>WASD</kbd> 移动 &nbsp;|&nbsp; <kbd>鼠标</kbd> 瞄准 &nbsp;|&nbsp; <kbd>左键</kbd> 攻击 &nbsp;|&nbsp; <kbd>右键</kbd> 技能 &nbsp;|&nbsp; <kbd>Q</kbd> 召唤队友<br><span class="terrain-hint">💧治愈泉回血 &nbsp; 🌿灵风草地加速 &nbsp; ⚡力量圣地增伤 &nbsp; 🛡️护盾祭坛回血 &nbsp; 🟤泥沼减速 &nbsp; 🔥熔岩伤害 &nbsp; | &nbsp; 队友各有大招，自动释放</span>';
+    }
+  }
+}
+
 function updateHUD() {
   if (!player) return;
   const hpPct = Math.max(0, player.hp / player.maxHp * 100);
   document.getElementById('player-hp-bar').style.width = hpPct + '%';
   document.getElementById('player-hp-text').textContent = `${Math.max(0, Math.ceil(player.hp))}/${player.maxHp}`;
   document.getElementById('score').textContent = `击杀: ${kills}`;
-  document.getElementById('level').textContent = `关卡: ${level}/${LEVELS.length} - ${getCurrentLevelInfo().name}`;
-  document.getElementById('wave').textContent = `波次: ${waveInLevel}/${WAVES_PER_LEVEL}`;
-  document.getElementById('enemies-left').textContent = `剩余: ${enemies.length}`;
+
+  if (isEndlessMode()) {
+    document.getElementById('level').textContent = `无尽 · 第 ${level} 关 (${level} 敌)`;
+  } else {
+    document.getElementById('level').textContent = `关卡: ${level}/${LEVELS.length} - ${getCurrentLevelInfo().name}`;
+    document.getElementById('wave').textContent = `波次: ${waveInLevel}/${WAVES_PER_LEVEL}`;
+  }
+  if (awaitingLevelExit && exitPortal) {
+    const { inCount, total } = getPortalPartyCount();
+    document.getElementById('enemies-left').textContent = `传送门: ${inCount}/${total}`;
+  } else {
+    document.getElementById('enemies-left').textContent = `剩余: ${enemies.length}`;
+  }
 
   const skillPct = skillReady ? 100 : Math.min(100, (Date.now() - lastSkill) / player.skillCooldown * 100);
   document.getElementById('skill-bar').style.width = skillPct + '%';
@@ -2451,7 +2900,7 @@ function updateHUD() {
   }
 
   const allyEl = document.getElementById('ally-status');
-  if (allyEl) {
+  if (allyEl && isCampaignMode()) {
     allyEl.innerHTML = allies.map((a) => {
       const status = a.hp <= 0 ? '💀下关复活' : `${a.icon}${Math.ceil(a.hp)}`;
       const cls = a.hp <= 0 ? 'ally-tag dead' : 'ally-tag';
@@ -2479,7 +2928,7 @@ function gameLoop(timestamp) {
 // ===== 键盘 =====
 document.addEventListener('keydown', (e) => {
   keys[e.key.toLowerCase()] = true;
-  if (e.key.toLowerCase() === 'q' && gameState === 'playing' && !qKeyLatch) {
+  if (e.key.toLowerCase() === 'q' && gameState === 'playing' && !qKeyLatch && isCampaignMode()) {
     qKeyLatch = true;
     if (summonReady) summonAllies();
   }
@@ -2490,4 +2939,5 @@ document.addEventListener('keyup', (e) => {
 });
 
 // ===== 启动 =====
+initModeSelect();
 initCharSelect();

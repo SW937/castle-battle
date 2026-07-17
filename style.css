@@ -42,6 +42,93 @@ h2 {
   display: none !important;
 }
 
+/* 模式选择 */
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 1.5rem;
+  margin-bottom: 1rem;
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.mode-card {
+  background: rgba(40, 25, 60, 0.8);
+  border: 2px solid #4a3560;
+  border-radius: 12px;
+  padding: 1.5rem 1.25rem;
+  cursor: pointer;
+  transition: all 0.25s ease;
+  text-align: left;
+}
+
+.mode-card:hover {
+  border-color: #c9a050;
+  transform: translateY(-4px);
+  box-shadow: 0 8px 24px rgba(201, 160, 80, 0.2);
+}
+
+.mode-icon {
+  font-size: 2.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.mode-name {
+  font-size: 1.25rem;
+  font-weight: bold;
+  color: #f0c878;
+  margin-bottom: 0.5rem;
+}
+
+.mode-desc {
+  font-size: 0.9rem;
+  color: #a89070;
+  line-height: 1.5;
+  margin-bottom: 0.75rem;
+}
+
+.mode-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.mode-badge {
+  display: inline-block;
+  font-size: 0.85rem;
+  color: #c9a050;
+  background: rgba(201, 160, 80, 0.12);
+  border: 1px solid rgba(201, 160, 80, 0.35);
+  border-radius: 999px;
+  padding: 0.25rem 0.85rem;
+  margin-bottom: 1.25rem;
+}
+
+.select-actions {
+  display: flex;
+  justify-content: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.btn-secondary {
+  background: transparent;
+  color: #c9a050;
+  border: 2px solid #4a3560;
+  padding: 0.85rem 1.75rem;
+  font-size: 1rem;
+  font-weight: bold;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.btn-secondary:hover {
+  border-color: #c9a050;
+  background: rgba(201, 160, 80, 0.1);
+}
+
 /* 角色选择 */
 .char-grid {
   display: grid;
@@ -267,6 +354,10 @@ kbd {
 }
 
 @media (max-width: 700px) {
+  .mode-grid {
+    grid-template-columns: 1fr;
+  }
+
   .char-grid {
     grid-template-columns: 1fr;
   }
